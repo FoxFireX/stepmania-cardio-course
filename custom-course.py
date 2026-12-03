@@ -6,8 +6,8 @@ from pathlib import Path
 # --- CONFIGURATION ---
 SONGS_DIR = Path("\\\\nas\\media\\Stepmania\\Songs")
 OUTPUT_DIR = Path("\\\\nas\\media\\Stepmania\\Courses\\Cardio Workout")
-TARGET_MIN_NPS = 2.5
-TARGET_MAX_NPS = 4.0
+TARGET_MIN_NPS = 2.2
+TARGET_MAX_NPS = 3.3
 MAX_JUMP_PERCENTAGE = 0.07
 MAX_MINE_PERCENTAGE = 0.10  # Restrict charts that use mines as artificial density
 MIN_SONG_DURATION = 80 
@@ -37,10 +37,6 @@ def robust_ssc_parser(file_path: str):
     if Path(file_path).suffix.lower() == '.sm':
         return {}
     # ----------------------
-
-    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-        for line in f:
-            cleaned = clean_pattern.sub('', line).strip()
 
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         for line in f:
