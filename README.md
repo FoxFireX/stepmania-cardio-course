@@ -25,7 +25,7 @@ python --version
 
 ## Configuration
 
-Open `custom-course.py` in a text editor to adjust your target thresholds and file locations.
+Open `custom-course.py` in a text editor to adjust file locations or edit the built-in profile presets. Intensity, course duration, and output limits can be selected interactively each time the script runs.
 
 ### Path Resolution
 Update the network paths to point to your actual installation directory structure:
@@ -35,14 +35,6 @@ SONGS_DIR = Path("\\\\nas\\media\\Stepmania\\Songs")
 OUTPUT_DIR = Path("\\\\nas\\media\\Stepmania\\Courses\\Cardio Workout")
 ```
 
-### Workout Intensity Parameters
-Modify these values to tailor the generation to your personal fitness window:
-* `TARGET_MIN_NPS`: The minimum allowed Notes-Per-Second boundary (Default: `2.5`).
-* `TARGET_MAX_NPS`: The maximum allowed Notes-Per-Second boundary (Default: `4.0`).
-* `MAX_JUMP_PERCENTAGE`: Maximum percentage of double-steps allowed per chart (Default: `0.07` / 7%).
-* `MAX_MINE_PERCENTAGE`: Maximum percentage of mines allowed per chart (Default: `0.10` / 10%).
-* `MIN_SONG_DURATION` / `MAX_SONG_DURATION`: Discards short transitions or grueling marathon files (Default: `80` to `360` seconds).
-
 ## Usage
 
 Run the generation script from your terminal:
@@ -51,7 +43,15 @@ Run the generation script from your terminal:
 python custom-course.py
 ```
 
-The script will scan your database, audit files against your constraints, and write sequential `.crs` files directly to your designated output directory.
+At startup, choose an intensity profile:
+
+* **standard**: 2.2–3.3 NPS, using the configured defaults.
+* **lower-intensity**: 90% of the standard profile bounds (currently about 1.98–2.97 NPS).
+* **custom**: Enter your own minimum and maximum NPS; jump, mine, and song-duration limits remain at the standard profile values.
+
+Then enter the target duration for each course (default: 45 minutes) and an optional maximum number of course files. Leave the course limit blank to use all eligible charts, as before. The script randomly orders eligible charts, so a finite limit selects a randomized subset. NPS is only a rough intensity proxy and cannot guarantee a particular heart rate; use workout results to tune a profile.
+
+The script scans your database, audits files against the selected settings, and writes sequential `.crs` files directly to your designated output directory. A course limit applies to files generated in the current run; previously generated files beyond that limit are not removed.
 
 ## StepMania / OutFox Integration Constraints
 

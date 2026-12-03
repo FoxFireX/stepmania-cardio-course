@@ -1,6 +1,7 @@
+import math
 import os
-import re
 import random
+import re
 from pathlib import Path
 
 # --- CONFIGURATION ---
@@ -17,6 +18,93 @@ MAX_SONG_DURATION = 360  # Hard limit: Reject any individual song longer than 6 
 # Add substrings of titles you want to track to debug why they are failing/passing
 AUDIT_LIST = ["POP STARS", "Go Getters", "DO U", "Rebellion"]
 audit_report = []
+
+PROFILE_SETTINGS = {
+    "standard": {
+        "min_nps": TARGET_MIN_NPS,
+        "max_nps": TARGET_MAX_NPS,
+        "max_jumps": MAX_JUMP_PERCENTAGE,
+        "max_mines": MAX_MINE_PERCENTAGE,
+        "min_song_duration": MIN_SONG_DURATION,
+        "max_song_duration": MAX_SONG_DURATION,
+    },
+    "lower-intensity": {
+        "min_nps": TARGET_MIN_NPS * 0.9,
+        "max_nps": TARGET_MAX_NPS * 0.9,
+        "max_jumps": MAX_JUMP_PERCENTAGE,
+        "max_mines": MAX_MINE_PERCENTAGE,
+        "min_song_duration": MIN_SONG_DURATION,
+        "max_song_duration": MAX_SONG_DURATION,
+    },
+}
+
+def prompt_run_settings():
+    """Collect and validate the intensity profile, course length, and course limit."""
+    profile_names = list(PROFILE_SETTINGS)
+    print("Select an intensity profile:")
+    for index, name in enumerate(profile_names, start=1):
+        profile = PROFILE_SETTINGS[name]
+        print(f"{index}) {name} ({profile['min_nps']:.2f}-{profile['max_nps']:.2f} NPS)")
+    print(f"{len(profile_names) + 1}) Custom NPS range")
+
+    # Keep profile selection bounded to the configured choices.
+    while True:
+        try:
+            profile_choice = int(input("Profile number [1]: ") or "1")
+            if 1 <= profile_choice <= len(profile_names) + 1:
+                break
+        except ValueError:
+            pass
+        print("Choose one of the listed profile numbers.")
+
+    # Validate custom intensity bounds before they reach chart filtering.
+    if profile_choice == len(profile_names) + 1:
+        settings = dict(PROFILE_SETTINGS["standard"])
+        while True:
+            try:
+                min_nps = float(input("Minimum NPS: "))
+                max_nps = float(input("Maximum NPS: "))
+                if math.isfinite(min_nps) and math.isfinite(max_nps) and 0 < min_nps < max_nps:
+                    settings["min_nps"] = min_nps
+                    settings["max_nps"] = max_nps
+                    break
+            except ValueError:
+                pass
+            print("Enter finite NPS values where the minimum is positive and below the maximum.")
+        profile_name = "custom"
+    else:
+        profile_name = profile_names[profile_choice - 1]
+        settings = dict(PROFILE_SETTINGS[profile_name])
+
+    # Keep the requested course length finite and positive.
+    while True:
+        try:
+            workout_mins = float(input("Target course duration in minutes [45]: ") or "45")
+            if math.isfinite(workout_mins) and workout_mins > 0:
+                break
+        except ValueError:
+            pass
+        print("Enter a positive finite duration.")
+
+    # Treat a blank course limit as unlimited; reject non-positive limits.
+    while True:
+        max_courses_input = input("Maximum courses to generate (blank for unlimited): ").strip()
+        if not max_courses_input:
+            max_courses = None
+            break
+        try:
+            max_courses = int(max_courses_input)
+            if max_courses > 0:
+                break
+        except ValueError:
+            pass
+        print("Enter a positive whole number, or leave blank for unlimited.")
+
+    settings["profile_name"] = profile_name
+    settings["target_set_duration"] = workout_mins * 60
+    settings["max_courses"] = max_courses
+    return settings
+
 def parse_msd(file_path):
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         content = f.read()
@@ -115,7 +203,7 @@ def calculate_duration(bpm_string, stops_string, total_measures):
             duration += stop_time
     return duration
 
-def analyze_chart_advanced(chart_data, duration_est):
+def analyze_chart_advanced(chart_data, duration_est, max_nps=TARGET_MAX_NPS):
     measures = chart_data.split(',')
     total_notes = 0
     jumps = 0
@@ -153,17 +241,35 @@ def analyze_chart_advanced(chart_data, duration_est):
         window_duration = min(10, (len(measure_note_counts[i:i+measures_in_10s]) * seconds_per_measure))
         if window_duration > 0:
             window_nps = window_notes / window_duration
-            if window_nps > (TARGET_MAX_NPS * 1.25):
+            if window_nps > (max_nps * 1.25):
                 return total_notes, jump_ratio, mine_ratio, False
                 
     return total_notes, jump_ratio, mine_ratio, True
 
+def build_course_sets(filtered_pool, target_set_duration, max_courses):
+    """Pack charts into target-length sets, stopping after the optional course limit."""
+    course_sets = []
+    current_entries = []
+    current_duration = 0
+
+    # Flush a set before adding a chart that would exceed the requested duration.
+    for item in filtered_pool:
+        if current_duration + item['duration'] > target_set_duration and current_entries:
+            course_sets.append((current_entries, current_duration))
+            if max_courses is not None and len(course_sets) >= max_courses:
+                return course_sets
+            current_entries = []
+            current_duration = 0
+        current_entries.append(item)
+        current_duration += item['duration']
+
+    if current_entries and (max_courses is None or len(course_sets) < max_courses):
+        course_sets.append((current_entries, current_duration))
+    return course_sets
+
 def main():
-    try:
-        workout_mins = float(input("Enter target workout duration per set (in minutes): "))
-        target_set_duration = workout_mins * 60
-    except ValueError:
-        target_set_duration = 45 * 60
+    settings = prompt_run_settings()
+    print(f"Using profile: {settings['profile_name']}")
 
     print("Locating stepchart files...")
     all_files = list(SONGS_DIR.glob('**/*.sm')) + list(SONGS_DIR.glob('**/*.ssc'))
@@ -246,22 +352,26 @@ def main():
                 
                 if style != "dance-single": continue
                     
-                notes, jump_ratio, mine_ratio, passes_window_test = analyze_chart_advanced(chart_data, calculate_duration(bpm_str, stops_str, len(chart_data.split(','))))
+                notes, jump_ratio, mine_ratio, passes_window_test = analyze_chart_advanced(
+                    chart_data,
+                    calculate_duration(bpm_str, stops_str, len(chart_data.split(','))),
+                    settings["max_nps"],
+                )
                 duration_est = calculate_duration(bpm_str, stops_str, len(chart_data.split(',')))
                 
                 if duration_est == 0: continue
                 nps = notes / duration_est
                 
                 fail_reasons = []
-                if not (TARGET_MIN_NPS <= nps <= TARGET_MAX_NPS):
+                if not (settings["min_nps"] <= nps <= settings["max_nps"]):
                     fail_reasons.append(f"Global NPS out of bounds ({nps:.2f})")
-                if jump_ratio > MAX_JUMP_PERCENTAGE:
+                if jump_ratio > settings["max_jumps"]:
                     fail_reasons.append(f"Jump ratio too high ({jump_ratio*100:.1f}%)")
-                if mine_ratio > MAX_MINE_PERCENTAGE:
+                if mine_ratio > settings["max_mines"]:
                     fail_reasons.append(f"Mine content too high ({mine_ratio*100:.1f}%)")
                 if not passes_window_test:
                     fail_reasons.append("Localized spike detected (failed rolling window check)")
-                if duration_est < MIN_SONG_DURATION:
+                if duration_est < settings["min_song_duration"]:
                     fail_reasons.append(f"Duration too short ({duration_est:.0f}s)")
                     
                 chart_signature = f"{group_name}/{song_folder_name}:{difficulty_name}"
@@ -295,45 +405,31 @@ def main():
         print("No tracks survived filtration.")
         return
 
-    filtered_pool = [song for song in matching_pool if song['duration'] <= MAX_SONG_DURATION]
+    filtered_pool = [song for song in matching_pool if song['duration'] <= settings["max_song_duration"]]
     random.shuffle(filtered_pool)
-
-    set_index = 1
-    current_set_duration = 0
-    current_set_entries = []
+    course_sets = build_course_sets(
+        filtered_pool,
+        settings["target_set_duration"],
+        settings["max_courses"],
+    )
+    if settings["max_courses"] is not None:
+        print(f"Course limit: {settings['max_courses']}")
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     
-    for item in filtered_pool:
-        if current_set_duration + item['duration'] > target_set_duration and current_set_entries:
-            course_file = OUTPUT_DIR / f"Cardio_Workout_Set_{set_index}.crs"
-            with open(course_file, 'w', encoding='utf-8') as f:
-                f.write(f"#COURSE:[Cardio Workout] Set {set_index:02d};\n")
-                f.write("#GROUP:Cardio Workouts;\n")
-                f.write("#BACKGROUND:inline;\n")
-                f.write("#BANNER:inline;\n\n")
-                for entry in current_set_entries:
-                    f.write(f"// METRICS -> NPS: {entry['nps']:.2f} | Jumps: {entry['jumps']*100:.1f}% | Mines: {entry['mines']*100:.1f}% | Len: {entry['duration']:.0f}s\n")
-                    f.write(f"#SONG:{entry['group']}/{entry['folder_name']}:{entry['diff']};\n")
-            print(f"Generated: {course_file.name} ({current_set_duration / 60:.1f} mins)")
-            
-            set_index += 1
-            current_set_duration = 0
-            current_set_entries = []
-            
-        current_set_entries.append(item)
-        current_set_duration += item['duration']
-
-    if current_set_entries:
+    for set_index, (entries, set_duration) in enumerate(course_sets, start=1):
+        is_final_set = set_index == len(course_sets)
         course_file = OUTPUT_DIR / f"Cardio_Workout_Set_{set_index}.crs"
         with open(course_file, 'w', encoding='utf-8') as f:
-            f.write(f"#COURSE:[Cardio Workout] Set {set_index:02d} (Short);\n")
+            short_suffix = " (Short)" if is_final_set else ""
+            f.write(f"#COURSE:[Cardio Workout] Set {set_index:02d}{short_suffix};\n")
             f.write("#GROUP:Cardio Workouts;\n")
             f.write("#BACKGROUND:inline;\n")
             f.write("#BANNER:inline;\n\n")
-            for entry in current_set_entries:
+            for entry in entries:
                 f.write(f"// METRICS -> NPS: {entry['nps']:.2f} | Jumps: {entry['jumps']*100:.1f}% | Mines: {entry['mines']*100:.1f}% | Len: {entry['duration']:.0f}s\n")
                 f.write(f"#SONG:{entry['group']}/{entry['folder_name']}:{entry['diff']};\n")
-        print(f"Generated final partial set: {course_file.name} ({current_set_duration / 60:.1f} mins)")
+        label = "Generated final partial set" if is_final_set else "Generated"
+        print(f"{label}: {course_file.name} ({set_duration / 60:.1f} mins)")
 
 if __name__ == "__main__":
     main()
