@@ -2,11 +2,15 @@ import math
 import os
 import random
 import re
+from html import unescape
 from pathlib import Path
 
 # --- CONFIGURATION ---
 SONGS_DIR = Path("\\\\nas\\media\\Stepmania\\Songs")
 OUTPUT_DIR = Path("\\\\nas\\media\\Stepmania\\Courses\\Cardio Workout")
+FAVORITES_STATS_PATH = Path(r"\\desktop-le2gt63\C\Games\OutFox 0.5.0 Alpha Win64\Save\LocalProfiles\00000000\Stats.xml")
+FAVORITE_WEIGHT = 2  # Set to 1 to disable favorite weighting.
+MAX_FAVORITE_WEIGHT = 100
 TARGET_MIN_NPS = 2.2
 TARGET_MAX_NPS = 3.3
 MAX_JUMP_PERCENTAGE = 0.07
@@ -37,6 +41,28 @@ PROFILE_SETTINGS = {
         "max_song_duration": MAX_SONG_DURATION,
     },
 }
+
+def load_favorite_songs(stats_path):
+    """Extract OutFox favorite group/song keys from a profile Stats.xml file."""
+    content = Path(stats_path).read_text(encoding="utf-8")
+
+    # Read only FavSongs because its numbered child tags are not valid XML names.
+    section = re.search(r'<FavSongs\b[^>]*>(.*?)</FavSongs\s*>', content, re.DOTALL | re.IGNORECASE)
+    if section is None:
+        raise ValueError(f"No <FavSongs> section found in {stats_path}")
+
+    entries = re.findall(r'<(\d+)>(.*?)</\1\s*>', section.group(1), re.DOTALL)
+    if section.group(1).strip() and not entries:
+        raise ValueError(f"No numbered favorite entries found in {stats_path}")
+
+    favorite_songs = set()
+    for _, value in entries:
+        song_path = unescape(value.strip()).replace("\\", "/")
+        path_parts = [part for part in song_path.split("/") if part]
+        if len(path_parts) < 2:
+            raise ValueError(f"Invalid favorite song path in {stats_path}: {song_path!r}")
+        favorite_songs.add((path_parts[-2].casefold(), path_parts[-1].casefold()))
+    return favorite_songs
 
 def prompt_run_settings():
     """Collect and validate the intensity profile, course length, and course limit."""
@@ -100,9 +126,19 @@ def prompt_run_settings():
             pass
         print("Enter a positive whole number, or leave blank for unlimited.")
 
+    while True:
+        try:
+            favorite_weight = int(input(f"Favorite song weight [{FAVORITE_WEIGHT}]: ") or str(FAVORITE_WEIGHT))
+            if 1 <= favorite_weight <= MAX_FAVORITE_WEIGHT:
+                break
+        except ValueError:
+            pass
+        print(f"Enter a whole number between 1 and {MAX_FAVORITE_WEIGHT}.")
+
     settings["profile_name"] = profile_name
     settings["target_set_duration"] = workout_mins * 60
     settings["max_courses"] = max_courses
+    settings["favorite_weight"] = favorite_weight
     return settings
 
 def parse_msd(file_path):
@@ -246,30 +282,62 @@ def analyze_chart_advanced(chart_data, duration_est, max_nps=TARGET_MAX_NPS):
                 
     return total_notes, jump_ratio, mine_ratio, True
 
-def build_course_sets(filtered_pool, target_set_duration, max_courses):
-    """Pack charts into target-length sets, stopping after the optional course limit."""
-    course_sets = []
-    current_entries = []
-    current_duration = 0
+def build_weighted_pool(matching_pool, favorite_songs, favorite_weight):
+    """Create song-level weighted draws, choosing among eligible charts per song."""
+    if not 1 <= favorite_weight <= MAX_FAVORITE_WEIGHT:
+        raise ValueError(f"Favorite weight must be between 1 and {MAX_FAVORITE_WEIGHT}.")
 
-    # Flush a set before adding a chart that would exceed the requested duration.
-    for item in filtered_pool:
-        if current_duration + item['duration'] > target_set_duration and current_entries:
+    songs = {}
+    for item in matching_pool:
+        song_key = (item['group'].casefold(), item['folder_name'].casefold())
+        songs.setdefault(song_key, []).append(item)
+
+    # Weight songs rather than individual charts so chart count does not skew favorites.
+    weighted_pool = []
+    for song_key, chart_options in songs.items():
+        draw_count = favorite_weight if song_key in favorite_songs else 1
+        weighted_pool.extend(random.choice(chart_options) for _ in range(draw_count))
+    random.shuffle(weighted_pool)
+    return weighted_pool
+
+def build_course_sets(filtered_pool, target_set_duration, max_courses):
+    """Pack weighted song draws into sets without repeating a song in one set."""
+    course_sets = []
+    remaining = list(filtered_pool)
+
+    while remaining:
+        current_entries = []
+        current_duration = 0
+        current_songs = set()
+        deferred = []
+        next_set = []
+
+        for index, item in enumerate(remaining):
+            song_key = (item['group'].casefold(), item['folder_name'].casefold())
+            if song_key in current_songs:
+                # Preserve extra favorite draws for a later course instead of duplicating here.
+                deferred.append(item)
+                continue
+            if current_entries and current_duration + item['duration'] > target_set_duration:
+                next_set = remaining[index:]
+                break
+            current_entries.append(item)
+            current_songs.add(song_key)
+            current_duration += item['duration']
+
+        if current_entries:
             course_sets.append((current_entries, current_duration))
             if max_courses is not None and len(course_sets) >= max_courses:
                 return course_sets
-            current_entries = []
-            current_duration = 0
-        current_entries.append(item)
-        current_duration += item['duration']
+        remaining = deferred + next_set
 
-    if current_entries and (max_courses is None or len(course_sets) < max_courses):
-        course_sets.append((current_entries, current_duration))
     return course_sets
 
 def main():
     settings = prompt_run_settings()
     print(f"Using profile: {settings['profile_name']}")
+    favorite_songs = load_favorite_songs(FAVORITES_STATS_PATH)
+    print(f"Loaded {len(favorite_songs)} favorite songs.")
 
     print("Locating stepchart files...")
     all_files = list(SONGS_DIR.glob('**/*.sm')) + list(SONGS_DIR.glob('**/*.ssc'))
@@ -401,14 +469,29 @@ def main():
         print(report)
     print("---------------------------\n")
 
-    if not matching_pool:
+    filtered_pool = [song for song in matching_pool if song['duration'] <= settings["max_song_duration"]]
+    eligible_songs = {
+        (song['group'].casefold(), song['folder_name'].casefold())
+        for song in filtered_pool
+    }
+    matched_favorites = favorite_songs & eligible_songs
+    unmatched_favorites = favorite_songs - eligible_songs
+    print(f"Matched {len(matched_favorites)} favorites to eligible songs.")
+    if unmatched_favorites:
+        print("Favorites without an eligible chart:")
+        for group, song in sorted(unmatched_favorites):
+            print(f"  {group}/{song}")
+    if not filtered_pool:
         print("No tracks survived filtration.")
         return
 
-    filtered_pool = [song for song in matching_pool if song['duration'] <= settings["max_song_duration"]]
-    random.shuffle(filtered_pool)
-    course_sets = build_course_sets(
+    weighted_pool = build_weighted_pool(
         filtered_pool,
+        matched_favorites,
+        settings["favorite_weight"],
+    )
+    course_sets = build_course_sets(
+        weighted_pool,
         settings["target_set_duration"],
         settings["max_courses"],
     )

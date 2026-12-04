@@ -33,7 +33,11 @@ Update the network paths to point to your actual installation directory structur
 ```python
 SONGS_DIR = Path("\\\\nas\\media\\Stepmania\\Songs")
 OUTPUT_DIR = Path("\\\\nas\\media\\Stepmania\\Courses\\Cardio Workout")
+FAVORITES_STATS_PATH = Path(r"C:\Path\To\OutFox\Save\LocalProfiles\00000000\Stats.xml")
+FAVORITE_WEIGHT = 2
 ```
+
+`FAVORITES_STATS_PATH` should point to the OutFox profile's `Stats.xml`; `FAVORITE_WEIGHT` is the default number of selection draws per favorite song (`1` disables weighting). The run prompt accepts weights from 1 to 100.
 
 ## Usage
 
@@ -49,9 +53,9 @@ At startup, choose an intensity profile:
 * **lower-intensity**: 90% of the standard profile bounds (currently about 1.98–2.97 NPS).
 * **custom**: Enter your own minimum and maximum NPS; jump, mine, and song-duration limits remain at the standard profile values.
 
-Then enter the target duration for each course (default: 45 minutes) and an optional maximum number of course files. Leave the course limit blank to use all eligible charts, as before. The script randomly orders eligible charts, so a finite limit selects a randomized subset. NPS is only a rough intensity proxy and cannot guarantee a particular heart rate; use workout results to tune a profile.
+Then enter the target duration for each course (default: 45 minutes), an optional maximum number of course files, and a favorite song weight (default: 2, range 1–100). A weight of 2 gives each favorite song two draws; repeated favorites can appear in later course files, but not twice in one course. Set the weight to 1 to disable the boost. Leave the course limit blank to use all eligible charts, as before. NPS is only a rough intensity proxy and cannot guarantee a particular heart rate; use workout results to tune a profile.
 
-The script scans your database, audits files against the selected settings, and writes sequential `.crs` files directly to your designated output directory. A course limit applies to files generated in the current run; previously generated files beyond that limit are not removed.
+The script scans your database, audits files against the selected settings, reports favorites with no eligible chart, and writes sequential `.crs` files directly to your designated output directory. A course limit applies to files generated in the current run; previously generated files beyond that limit are not removed.
 
 ## StepMania / OutFox Integration Constraints
 
